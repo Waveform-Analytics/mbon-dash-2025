@@ -13,6 +13,7 @@ Core project documents and planning materials:
 - **`DATA-FILE-COLUMNS.md`** - Data structure documentation
 - **`RAW-DATA-DESCRIPTION.MD`** - Raw data sources and formats
 - **`PAPER-STRUCTURE-COMMUNITY-BIODIVERSITY.md`** - Academic paper structure and analysis plan
+- **`big_picture_thoughts_25sept2025.md`** - September 2025 project reflection and goal refinement
 
 ### 🔬 `analysis-methods/`
 Methodological documentation and analysis approaches:
