@@ -2,8 +2,6 @@ Please refer to the following project planning files as needed:
 
 notes/PROJECT-PLAN.md -- this is the big picture plan, which describes in detail how we can build upon previous work. 
 
-notes/MVP-PLAN.md -- this is the minimum viable product plan, which describes in detail what we need to build to get the MVP up and running. We will start with this but it will be good to have an awareness of the main project plan, even if it is not fully implemented yet. 
-
 notes/RAW-DATA-DESCRIPTION.md -- this describes all the raw data that we have access to at this time. All raw data are stored in data/raw/ with specifics on content and format included in this description file. 
 
 notes/SITE-IMPLEMENTATION-NOTES.md -- this describes the site implementation plan - how it's laid out, styling, navigation, etc. 

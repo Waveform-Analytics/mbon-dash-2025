@@ -1,0 +1,93 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mbon-pipeline"
+version = "0.1.0"
+description = "Data pipeline utilities for MBON USC 2025 marine bioacoustics project"
+readme = "README.md"
+requires-python = ">=3.8"
+authors = [
+    {name = "Michelle Weirathmueller", email = "michelle@example.com"},
+]
+keywords = ["marine", "bioacoustics", "data-pipeline", "oceanography"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+]
+
+dependencies = [
+    "pandas>=1.5.0",
+    "numpy>=1.20.0",
+    "openpyxl>=3.0.0",  # For Excel file reading
+    "pyarrow>=10.0.0",  # For Parquet file support
+    "scipy>=1.8.0",     # For statistical operations
+    "scikit-learn>=1.0.0",  # For preprocessing and clustering
+]
+
+[project.optional-dependencies]
+plotting = [
+    "matplotlib>=3.5.0",
+    "seaborn>=0.11.0",
+]
+analysis = [
+    "statsmodels>=0.13.0",
+    "jupyter>=1.0.0",
+    "marimo>=0.1.0",
+]
+dev = [
+    "pytest>=7.0.0",
+    "black>=22.0.0",
+    "flake8>=5.0.0",
+    "mypy>=0.991",
+]
+
+[project.urls]
+Homepage = "https://github.com/username/mbon-dash-2025"
+Documentation = "https://github.com/username/mbon-dash-2025/docs"
+Repository = "https://github.com/username/mbon-dash-2025"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.black]
+line-length = 100
+target-version = ['py38']
+include = '\.pyi?$'
+extend-exclude = '''
+/(
+  # directories
+  \.eggs
+  | \.git
+  | \.hg
+  | \.mypy_cache
+  | \.tox
+  | \.venv
+  | build
+  | dist
+)/
+'''
+
+[tool.mypy]
+python_version = "3.8"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
