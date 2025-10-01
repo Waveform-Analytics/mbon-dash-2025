@@ -365,10 +365,21 @@ def create_missing_data_analysis(aligned_df, paths):
         step = len(heatmap_data.columns) // 1000
         heatmap_data = heatmap_data.iloc[:, ::step]
     
-    # Plot heatmap
-    sns.heatmap(heatmap_data, cbar=True, cmap='RdYlGn', ax=ax,
-               cbar_kws={'label': 'Data Availability (Green=Present, Red=Missing)'},
-               vmin=0, vmax=1)
+    # Plot heatmap with discrete colors
+    # True = data present (green), False = missing (red)
+    from matplotlib.colors import ListedColormap
+    colors = ['#d62728', '#2ca02c']  # Red for missing, Green for present
+    discrete_cmap = ListedColormap(colors)
+    
+    sns.heatmap(heatmap_data, cbar=False, cmap=discrete_cmap, ax=ax, vmin=0, vmax=1)
+    
+    # Add discrete legend
+    from matplotlib.patches import Patch
+    legend_elements = [
+        Patch(facecolor='#2ca02c', label='Data Present'),
+        Patch(facecolor='#d62728', label='Data Missing')
+    ]
+    ax.legend(handles=legend_elements, bbox_to_anchor=(1.02, 1), loc='upper left')
     
     ax.set_title('Missing Data Pattern Analysis - mbon_pipeline Refactored', fontweight='bold')
     ax.set_xlabel('Time Points (sampled)')

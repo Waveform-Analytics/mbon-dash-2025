@@ -148,6 +148,10 @@ class DataQualityConfig:
                (depth_values <= self.depth_range[1]).all()
 
 
+# Column classification metadata paths
+DET_METADATA_FILE = "data/raw/metadata/det_column_names.csv"
+INDEX_METADATA_FILE = "data/raw/metadata/Updated_Index_Categories_v2.csv"
+
 # Predefined configurations for common use cases
 DEFAULT_CONFIG = AnalysisConfig()
 

@@ -30,10 +30,15 @@ from .core.config import AnalysisConfig
 from .core.paths import ProjectPaths
 from .data.loaders import MBONDataLoader
 from .data.temporal import TemporalAligner
+from .analysis.feature_reduction import FeatureReducer, FeatureReductionResult
+from .utils.metadata import MetadataManager
 
 __all__ = [
     "AnalysisConfig",
     "ProjectPaths", 
     "MBONDataLoader",
     "TemporalAligner",
+    "FeatureReducer",
+    "FeatureReductionResult",
+    "MetadataManager",
 ]

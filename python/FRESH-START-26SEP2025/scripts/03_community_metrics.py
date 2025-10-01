@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
 """
-Script 3: Community Metrics
-===========================
+Script 3: Community Metrics Calculation
+=======================================
 
-Purpose: Define and compute community-level biological targets
-Key Question: What biological patterns do we want to predict?
+Purpose: Calculate comprehensive community-level biological metrics from species detection data
+Key Question: What are the community-level biological patterns we want to predict?
 
-This script takes the aligned dataset from Script 1 and creates community-level
-biological metrics that serve as targets for our acoustic vs environmental analysis.
-Focus is on species richness, diversity, and activity levels rather than individual species.
+This script takes the reduced dataset from Script 2 and creates community-level
+biological metrics using a presence/absence approach for consistent scaling across
+fish (0-3 intensity) and dolphins (unbounded counts).
+
+Key Approach:
+- Dolphins: Combine three call types into single "bottlenose dolphin activity" (binary)
+- Fish: Convert to presence/absence (0/1) for consistent scaling
+- Shannon diversity: Based on species participation rather than intensity
 
 Key Outputs:
-- data/processed/community_metrics.parquet - All target variables
-- data/processed/community_patterns_summary.json - Temporal pattern statistics  
-- figures/03_community_temporal_patterns.png - Seasonal/diel patterns
-- figures/03_community_metrics_distributions.png - Target variable distributions
-- figures/03_vessel_impact_on_biology.png - Community metrics with/without vessels
-
-Reference Sources:
-- python/scripts/notebooks/04_fish_and_indices_patterns.py - Community pattern analysis
-- python/scripts/notebooks/06_community_pattern_detection.py - Target variable definitions
+- data/processed/community_metrics_dataset.parquet - Complete analysis-ready dataset
+- data/processed/community_metrics_summary.json - Summary statistics and metadata
+- figures/03_community_metrics_overview.png - Community patterns visualization
 """
 
 import pandas as pd
@@ -27,555 +26,575 @@ import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 import json
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
 import warnings
 warnings.filterwarnings('ignore')
 
-def find_project_root():
-    """Find main project root (mbon-dash-2025) by looking for data/raw folder structure"""
-    current_dir = Path(__file__).parent if "__file__" in locals() else Path.cwd()
-    project_root = current_dir
-    while not (project_root / "data" / "raw").exists() and project_root != project_root.parent:
-        project_root = project_root.parent
-    return project_root
+import sys
+sys.path.insert(0, '../../../src')
+from mbon_pipeline import AnalysisConfig, ProjectPaths, MetadataManager
 
-# Set up paths using standard pattern
-PROJECT_ROOT = find_project_root()
-DATA_ROOT = PROJECT_ROOT / "data"
-INPUT_DIR = DATA_ROOT / "processed"  # Main project processed folder
-OUTPUT_DIR = DATA_ROOT / "processed"  # Main project processed folder
-FIGURE_DIR = DATA_ROOT / "processed" / "fresh_start_figures"  # Figures subfolder
 
-# Ensure output directories exist
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-FIGURE_DIR.mkdir(parents=True, exist_ok=True)
+def main():
+    """Main community metrics calculation pipeline."""
+    
+    print("=" * 60)
+    print("SCRIPT 3: COMMUNITY METRICS CALCULATION")
+    print("=" * 60)
+    print("🎯 Building comprehensive community-level biological metrics")
+    print("📊 Input: Reduced dataset from Script 2")
+    print("🔬 Approach: Presence/absence for consistent scaling")
+    print("🐬 Dolphins: Combined activity across three call types")
+    print("🐟 Fish: Presence/absence conversion from 0-3 scale")
+    print()
 
-print("="*60)
-print("SCRIPT 3: COMMUNITY METRICS")
-print("="*60)
-print(f"Project root: {PROJECT_ROOT}")
-print(f"Input directory: {INPUT_DIR}")
-print(f"Output directory: {OUTPUT_DIR}")
-print(f"Figure directory: {FIGURE_DIR}")
-print()
-
-def load_aligned_dataset():
-    """Load the aligned dataset from Script 1"""
-    print("1. LOADING ALIGNED DATASET")
+    # Setup
+    config = AnalysisConfig()
+    paths = ProjectPaths()
+    metadata_mgr = MetadataManager()
+    
+    # ========================================================================
+    # 1. LOAD ALIGNED DATASET AND REDUCED ACOUSTIC INDICES LIST
+    # ========================================================================
+    
+    print("📥 LOADING DATA")
     print("-" * 30)
     
-    input_file = INPUT_DIR / "aligned_dataset_2021.parquet"
+    # Load the full aligned dataset (has all species and environmental data)
+    aligned_file = paths.processed_data / "aligned_dataset_2021.parquet"
+    if not aligned_file.exists():
+        raise FileNotFoundError(f"Please run Script 1 first: {aligned_file}")
     
-    if not input_file.exists():
-        raise FileNotFoundError(f"Aligned dataset not found: {input_file}\nPlease run Script 1 first.")
-    
-    df = pd.read_parquet(input_file)
+    df = pd.read_parquet(aligned_file)
     print(f"✓ Loaded aligned dataset: {df.shape}")
-    print(f"Date range: {df['datetime'].min()} to {df['datetime'].max()}")
-    print(f"Stations: {sorted(df['station'].value_counts().index.tolist())}")
-    print()
     
-    return df
+    # Load the list of selected acoustic indices from Script 2
+    reduced_file = paths.processed_data / "reduced_acoustic_indices.parquet"
+    if not reduced_file.exists():
+        raise FileNotFoundError(f"Please run Script 2 first: {reduced_file}")
+    
+    reduced_df = pd.read_parquet(reduced_file)
+    selected_acoustic_indices = [col for col in reduced_df.columns 
+                                if col not in ['datetime', 'station']]
+    
+    print(f"✓ Loaded selected acoustic indices from Script 2: {len(selected_acoustic_indices)}")
+    print(f"✓ Date range: {df['datetime'].min()} to {df['datetime'].max()}")
+    print(f"✓ Stations: {sorted(df['station'].unique())}")
+    
+    # Classify columns using metadata
+    classification = metadata_mgr.classify_columns(df.columns.tolist())
+    
+    # Use the selected acoustic indices from Script 2
+    acoustic_indices = selected_acoustic_indices
+    species_cols = classification['species'] 
+    environmental_cols = classification['spl'] + ['Water temp (°C)', 'Water depth (m)']
+    
+    print(f"✓ Acoustic indices: {len(acoustic_indices)}")
+    print(f"✓ Species/detections: {len(species_cols)}")  
+    print(f"✓ Environmental: {len([c for c in environmental_cols if c in df.columns])}")
+    print()
 
-def identify_species_columns(df):
-    """Identify fish, dolphin, and other biological detection columns"""
-    print("2. IDENTIFYING SPECIES AND BIOLOGICAL COLUMNS")
+    # ========================================================================
+    # 2. CATEGORIZE AND STANDARDIZE SPECIES DATA
+    # ========================================================================
+    
+    print("🐟 CATEGORIZING AND STANDARDIZING SPECIES")
     print("-" * 45)
     
-    # Filter out administrative/metadata columns
-    exclude_cols = ['datetime', 'station', 'Date', 'Date ', 'Time', 'Deployment ID', 'File']
-    potential_species = [col for col in df.columns if col not in exclude_cols]
+    # Get species categories from metadata
+    det_metadata = metadata_mgr.load_detection_metadata()
+    species_categories = {}
     
-    # Categorize species based on your metadata knowledge
+    for _, row in det_metadata.iterrows():
+        if row['keep_species'] == 1:
+            species_categories[row['long_name']] = {
+                'group': row['group'],
+                'type': row['type']
+            }
+    
+    # Categorize species
     fish_species = []
     dolphin_species = []
-    vessel_anthro = []
+    anthropogenic_species = []
     unknown_bio = []
     
-    for col in potential_species:
-        col_lower = col.lower()
-        if any(fish in col_lower for fish in ['perch', 'drum', 'seatrout', 'toadfish', 'croaker', 'weakfish']):
-            fish_species.append(col)
-        elif 'dolphin' in col_lower:
-            dolphin_species.append(col)
-        elif any(anthro in col_lower for anthro in ['vessel', 'anthropogenic']):
-            vessel_anthro.append(col)
-        elif 'biological' in col_lower:
-            unknown_bio.append(col)
+    for col in species_cols:
+        if col in species_categories:
+            group = species_categories[col]['group']
+            if group == 'fish':
+                fish_species.append(col)
+            elif group == 'dolphin':
+                dolphin_species.append(col)
+            elif group in ['vessel', 'other'] and 'anthropogenic' in col.lower():
+                anthropogenic_species.append(col)
+            elif group == 'other' and 'biological' in col.lower():
+                unknown_bio.append(col)
+        else:
+            # Fallback classification based on naming
+            if 'dolphin' in col.lower():
+                dolphin_species.append(col)
+            elif any(word in col.lower() for word in ['vessel', 'anthropogenic']):
+                anthropogenic_species.append(col)
+            elif 'biological' in col.lower():
+                unknown_bio.append(col)
+            else:
+                fish_species.append(col)
     
-    print(f"Fish species ({len(fish_species)}):")
-    for species in fish_species:
-        print(f"  - {species}")
+    print(f"Fish species ({len(fish_species)}): {fish_species}")
+    print(f"Dolphin call types ({len(dolphin_species)}): {dolphin_species}")
+    print(f"Anthropogenic ({len(anthropogenic_species)}): {anthropogenic_species}")
+    print(f"Unknown biological ({len(unknown_bio)}): {unknown_bio}")
+    print()
     
-    print(f"\nDolphin species ({len(dolphin_species)}):")
-    for species in dolphin_species:
-        print(f"  - {species}")
+    # Convert to presence/absence (binary)
+    print("🔄 Converting to presence/absence (0/1)...")
     
-    print(f"\nVessel/Anthropogenic ({len(vessel_anthro)}):")
-    for species in vessel_anthro:
-        print(f"  - {species}")
-        
-    print(f"\nUnknown biological ({len(unknown_bio)}):")
-    for species in unknown_bio:
-        print(f"  - {species}")
+    # Fish: convert from 0-3 scale to 0/1
+    fish_binary = {}
+    for col in fish_species:
+        fish_binary[f"{col}_present"] = (df[col] > 0).astype(int)
+        detection_rate = fish_binary[f"{col}_present"].mean()
+        print(f"  • {col:<30}: {detection_rate*100:5.1f}% detection rate")
+    
+    # Dolphins: combine three call types into single bottlenose activity
+    if dolphin_species:
+        dolphin_any_activity = (df[dolphin_species].sum(axis=1) > 0).astype(int)
+        detection_rate = dolphin_any_activity.mean()
+        print(f"  • Bottlenose dolphin (any call) : {detection_rate*100:5.1f}% detection rate")
+        print(f"    - Combined from: {len(dolphin_species)} call types")
+    
+    # Unknown biological
+    unknown_bio_binary = {}
+    for col in unknown_bio:
+        unknown_bio_binary[f"{col}_present"] = (df[col] > 0).astype(int)
+        detection_rate = unknown_bio_binary[f"{col}_present"].mean()
+        print(f"  • {col:<30}: {detection_rate*100:5.1f}% detection rate")
     
     print()
-    return fish_species, dolphin_species, vessel_anthro, unknown_bio
 
-def create_community_metrics(df, fish_species, dolphin_species, unknown_bio):
-    """Create community-level biological metrics"""
-    print("3. CREATING COMMUNITY METRICS")
+    # ========================================================================
+    # 3. CREATE COMMUNITY METRICS DATASET
+    # ========================================================================
+    
+    print("📊 CALCULATING COMMUNITY METRICS")
     print("-" * 35)
     
-    df_metrics = df[['datetime', 'station']].copy()
+    # Start with core columns
+    community_df = df[['datetime', 'station']].copy()
     
-    # 1. Total Fish Calling Intensity (sum across all fish species)
-    if fish_species:
-        df_metrics['total_fish_intensity'] = df[fish_species].sum(axis=1)
-        print(f"✓ Total fish intensity: sum of {len(fish_species)} fish species")
-    else:
-        df_metrics['total_fish_intensity'] = 0
-        print("⚠️ No fish species found")
+    # Add individual species presence/absence
+    for col, binary_col in fish_binary.items():
+        community_df[col] = binary_col
     
-    # 2. Fish Species Richness (number of species calling in each time period)
-    if fish_species:
-        df_metrics['fish_species_richness'] = (df[fish_species] > 0).sum(axis=1)
-        print(f"✓ Fish species richness: count of active species from {len(fish_species)} total")
-    else:
-        df_metrics['fish_species_richness'] = 0
-    
-    # 3. Total Dolphin Activity (sum of all dolphin detection types)
     if dolphin_species:
-        df_metrics['total_dolphin_activity'] = df[dolphin_species].sum(axis=1)
-        print(f"✓ Total dolphin activity: sum of {len(dolphin_species)} dolphin detection types")
-    else:
-        df_metrics['total_dolphin_activity'] = 0
-        print("⚠️ No dolphin species found")
+        community_df['bottlenose_dolphin_present'] = dolphin_any_activity
     
-    # 4. Total Biological Activity (fish + dolphins + unknown biological)
-    bio_columns = fish_species + dolphin_species + unknown_bio
-    if bio_columns:
-        df_metrics['total_biological_activity'] = df[bio_columns].sum(axis=1)
-        print(f"✓ Total biological activity: sum of {len(bio_columns)} biological detection types")
-    else:
-        df_metrics['total_biological_activity'] = 0
+    for col, binary_col in unknown_bio_binary.items():
+        community_df[col] = binary_col
     
-    # 5. Activity Level Percentiles (binary indicators for different activity thresholds)
+    # Define biological species list (fish + dolphin + unknown bio)
+    biological_species_cols = list(fish_binary.keys())
+    if dolphin_species:
+        biological_species_cols.append('bottlenose_dolphin_present')
+    biological_species_cols.extend(unknown_bio_binary.keys())
+    
+    print(f"✓ Individual species: {len(biological_species_cols)} binary columns")
+    
+    # Basic community metrics - BINARY APPROACH
+    community_df['fish_species_richness_binary'] = sum(fish_binary.values()) if fish_binary else 0
+    community_df['total_biological_activity'] = sum(
+        [community_df[col] for col in biological_species_cols]
+    ) if biological_species_cols else 0
+    community_df['total_species_richness_binary'] = community_df['total_biological_activity']  # Same for binary
+    
+    # INTENSITY-BASED METRICS for fish (to compare approaches)
     if fish_species:
-        fish_intensity = df_metrics['total_fish_intensity']
+        # Sum of intensity scores across all fish species
+        community_df['fish_activity_intensity_sum'] = df[fish_species].sum(axis=1)
         
-        # Any fish activity (> 0)
-        df_metrics['any_fish_activity'] = (fish_intensity > 0).astype(int)
+        # Count of fish species with any activity (>0)
+        community_df['fish_species_richness_count'] = (df[fish_species] > 0).sum(axis=1)
         
-        # High activity thresholds based on percentiles
-        percentile_75 = fish_intensity.quantile(0.75)
-        percentile_90 = fish_intensity.quantile(0.90)
+        # Mean intensity across active fish species
+        active_fish_mask = df[fish_species] > 0
+        community_df['fish_activity_intensity_mean'] = df[fish_species].where(active_fish_mask).mean(axis=1, skipna=True).fillna(0)
         
-        df_metrics['fish_activity_75th'] = (fish_intensity >= percentile_75).astype(int)
-        df_metrics['fish_activity_90th'] = (fish_intensity >= percentile_90).astype(int)
-        
-        print(f"✓ Activity thresholds: 75th percentile = {percentile_75:.2f}, 90th percentile = {percentile_90:.2f}")
+        print(f"  • Intensity metrics added for comparison:")
+        print(f"    - Fish intensity sum: mean = {community_df['fish_activity_intensity_sum'].mean():.2f}")
+        print(f"    - Fish richness count: mean = {community_df['fish_species_richness_count'].mean():.2f}")
+        print(f"    - Fish intensity mean: mean = {community_df['fish_activity_intensity_mean'].mean():.2f}")
     else:
-        df_metrics['any_fish_activity'] = 0
-        df_metrics['fish_activity_75th'] = 0  
-        df_metrics['fish_activity_90th'] = 0
+        community_df['fish_activity_intensity_sum'] = 0
+        community_df['fish_species_richness_count'] = 0
+        community_df['fish_activity_intensity_mean'] = 0
     
-    # 6. Temporal features for modeling
-    df_metrics['hour_of_day'] = df_metrics['datetime'].dt.hour
-    df_metrics['day_of_year'] = df_metrics['datetime'].dt.dayofyear
-    df_metrics['month'] = df_metrics['datetime'].dt.month
-    df_metrics['season'] = df_metrics['month'].map({
+    # Dolphin activity (binary)
+    if dolphin_species:
+        community_df['dolphin_activity'] = dolphin_any_activity
+    else:
+        community_df['dolphin_activity'] = 0
+    
+    print(f"✓ Binary-based metrics:")
+    print(f"  • Mean fish species richness (binary): {community_df['fish_species_richness_binary'].mean():.3f}")
+    print(f"  • Mean total species richness (binary): {community_df['total_species_richness_binary'].mean():.3f}")
+    print(f"  • Mean biological activity: {community_df['total_biological_activity'].mean():.3f}")
+    
+    # ========================================================================
+    # 4. CALCULATE DIVERSITY METRICS
+    # ========================================================================
+    
+    print("\n🌿 CALCULATING DIVERSITY METRICS")
+    print("-" * 35)
+    
+    def calculate_shannon_diversity_binary(row, species_cols):
+        """Calculate Shannon diversity for binary presence/absence data."""
+        if not species_cols:
+            return 0.0
+        
+        # For binary data, each species contributes equally if present
+        present_species = sum([row[col] for col in species_cols])
+        
+        if present_species == 0:
+            return 0.0
+        elif present_species == 1:
+            return 0.0  # No diversity with only one species
+        
+        # For binary data: H' = ln(S) where S is number of species present
+        # This is maximum evenness case for presence/absence data
+        return np.log(present_species)
+    
+    def calculate_evenness_binary(shannon_diversity, num_present):
+        """Calculate evenness for binary data."""
+        if num_present <= 1:
+            return 1.0 if num_present == 1 else 0.0  # Perfect evenness with one species
+        return shannon_diversity / np.log(num_present)
+    
+    # Calculate diversity metrics
+    if biological_species_cols:
+        community_df['shannon_diversity'] = community_df.apply(
+            lambda row: calculate_shannon_diversity_binary(row, biological_species_cols), axis=1
+        )
+        
+        community_df['evenness'] = community_df.apply(
+            lambda row: calculate_evenness_binary(
+                row['shannon_diversity'],
+                row['total_biological_activity']
+            ), axis=1
+        )
+        
+        # Dominance doesn't make sense for binary data (all present species are equal)
+        community_df['dominance'] = community_df.apply(
+            lambda row: 1.0 / row['total_biological_activity'] if row['total_biological_activity'] > 0 else 0.0,
+            axis=1
+        )
+    else:
+        community_df['shannon_diversity'] = 0.0
+        community_df['evenness'] = 0.0
+        community_df['dominance'] = 0.0
+    
+    print(f"✓ Diversity metrics:")
+    print(f"  • Mean Shannon diversity: {community_df['shannon_diversity'].mean():.3f}")
+    print(f"  • Mean evenness: {community_df['evenness'].mean():.3f}")
+    print(f"  • Mean dominance: {community_df['dominance'].mean():.3f}")
+
+    # ========================================================================
+    # 5. ACTIVITY THRESHOLDS AND BINARY INDICATORS
+    # ========================================================================
+    
+    print("\n🎯 CALCULATING ACTIVITY THRESHOLDS")
+    print("-" * 35)
+    
+    # Basic binary indicators (any activity)
+    community_df['any_fish_activity'] = (community_df['fish_species_richness_binary'] > 0).astype(int)
+    community_df['any_biological_activity'] = (community_df['total_biological_activity'] > 0).astype(int)
+    
+    # Multi-species thresholds
+    community_df['multi_fish_species'] = (community_df['fish_species_richness_binary'] >= 2).astype(int)
+    community_df['multi_biological_species'] = (community_df['total_biological_activity'] >= 2).astype(int)
+    community_df['high_diversity'] = (community_df['total_biological_activity'] >= 3).astype(int)
+    
+    # Percentile-based thresholds for richness (using binary counts)
+    fish_75th = community_df['fish_species_richness_binary'].quantile(0.75)
+    fish_90th = community_df['fish_species_richness_binary'].quantile(0.90)
+    bio_75th = community_df['total_biological_activity'].quantile(0.75)
+    bio_90th = community_df['total_biological_activity'].quantile(0.90)
+    
+    community_df['fish_richness_75th'] = (community_df['fish_species_richness_binary'] >= fish_75th).astype(int)
+    community_df['fish_richness_90th'] = (community_df['fish_species_richness_binary'] >= fish_90th).astype(int)
+    community_df['bio_richness_75th'] = (community_df['total_biological_activity'] >= bio_75th).astype(int)
+    community_df['bio_richness_90th'] = (community_df['total_biological_activity'] >= bio_90th).astype(int)
+    
+    print(f"✓ Activity thresholds:")
+    print(f"  • Any fish activity: {community_df['any_fish_activity'].mean()*100:.1f}% of records")
+    print(f"  • Multi-fish species events: {community_df['multi_fish_species'].mean()*100:.1f}% of records")
+    print(f"  • Multi-biological species events: {community_df['multi_biological_species'].mean()*100:.1f}% of records")
+    print(f"  • High diversity events: {community_df['high_diversity'].mean()*100:.1f}% of records")
+    print(f"  • Fish richness 75th: {fish_75th:.1f} species")
+    print(f"  • Fish richness 90th: {fish_90th:.1f} species")
+
+    # ========================================================================
+    # 6. ADD PREDICTOR VARIABLES (ACOUSTIC + ENVIRONMENTAL + TEMPORAL)
+    # ========================================================================
+    
+    print("\n⏰ ADDING PREDICTOR VARIABLES")
+    print("-" * 35)
+    
+    # Temporal features
+    community_df['hour'] = community_df['datetime'].dt.hour
+    community_df['day_of_year'] = community_df['datetime'].dt.dayofyear
+    community_df['month'] = community_df['datetime'].dt.month
+    community_df['season'] = community_df['month'].map({
         12: 'Winter', 1: 'Winter', 2: 'Winter',
-        3: 'Spring', 4: 'Spring', 5: 'Spring', 
+        3: 'Spring', 4: 'Spring', 5: 'Spring',
         6: 'Summer', 7: 'Summer', 8: 'Summer',
         9: 'Fall', 10: 'Fall', 11: 'Fall'
     })
     
-    print(f"✓ Added temporal features: hour, day_of_year, month, season")
-    print(f"Final community metrics dataset: {df_metrics.shape}")
-    print()
+    # Day/night classification (approximate for South Carolina latitude)
+    community_df['is_day'] = ((community_df['hour'] >= 6) & (community_df['hour'] < 20)).astype(int)
     
-    return df_metrics
+    # Add environmental data
+    env_added = 0
+    for env_col in environmental_cols:
+        if env_col in df.columns:
+            community_df[env_col] = df[env_col]
+            env_added += 1
+    
+    # Add all acoustic indices
+    for acoustic_col in acoustic_indices:
+        community_df[acoustic_col] = df[acoustic_col]
+    
+    # Store vessel data separately for impact analysis (not as standard covariate)
+    vessel_data = {}
+    if anthropogenic_species:
+        vessel_data['vessel_activity'] = df[anthropogenic_species].sum(axis=1)
+        vessel_data['vessel_present'] = (vessel_data['vessel_activity'] > 0).astype(int)
+        vessel_present = vessel_data['vessel_present'].mean()
+        print(f"  • Vessel data available: {vessel_present*100:.1f}% of records have vessel activity")
+        print(f"    (Stored separately for impact analysis)")
+    else:
+        vessel_data['vessel_activity'] = pd.Series(0, index=community_df.index)
+        vessel_data['vessel_present'] = pd.Series(0, index=community_df.index)
+    
+    print(f"✓ Predictor variables added (generalizable model):")
+    print(f"  • Temporal: 6 features (hour, day_of_year, month, season, is_day)")
+    print(f"  • Environmental: {env_added} features")
+    print(f"  • Acoustic indices: {len(acoustic_indices)} features")
+    print(f"  • Anthropogenic: EXCLUDED from main dataset (stored separately)")
 
-def analyze_vessel_impact(df, df_metrics, vessel_anthro):
-    """Analyze how vessel presence affects biological community metrics"""
-    print("4. ANALYZING VESSEL IMPACT ON BIOLOGY")
-    print("-" * 40)
+    # ========================================================================
+    # 7. SAVE COMMUNITY METRICS DATASETS (DUAL APPROACH)
+    # ========================================================================
     
-    if not vessel_anthro:
-        print("⚠️ No vessel detection columns found - skipping vessel impact analysis")
-        return {}
-    
-    # Get vessel presence indicator - prioritize 'Vessel' column
-    vessel_col = None
-    if 'Vessel' in vessel_anthro:
-        vessel_col = 'Vessel'
-    elif vessel_anthro:
-        vessel_col = vessel_anthro[0]  # Fallback to first available
-    
-    if vessel_col is None:
-        print("⚠️ No suitable vessel column found")
-        return {}
-    
-    vessel_present = df[vessel_col] > 0
-    
-    vessel_impact = {}
-    
-    # Compare community metrics with and without vessels
-    metrics_to_compare = ['total_fish_intensity', 'fish_species_richness', 'total_dolphin_activity', 'total_biological_activity']
-    
-    for metric in metrics_to_compare:
-        if metric in df_metrics.columns:
-            with_vessels = df_metrics[vessel_present][metric]
-            without_vessels = df_metrics[~vessel_present][metric]
-            
-            vessel_impact[metric] = {
-                'with_vessels_mean': float(with_vessels.mean()),
-                'without_vessels_mean': float(without_vessels.mean()),
-                'with_vessels_count': int(vessel_present.sum()),
-                'without_vessels_count': int((~vessel_present).sum()),
-                'difference': float(with_vessels.mean() - without_vessels.mean()),
-                'percent_change': float((with_vessels.mean() - without_vessels.mean()) / without_vessels.mean() * 100) if without_vessels.mean() > 0 else 0
-            }
-    
-    print(f"Vessel presence analysis ({vessel_col}):")
-    print(f"  Periods with vessels: {vessel_present.sum()}")
-    print(f"  Periods without vessels: {(~vessel_present).sum()}")
-    
-    for metric, stats in vessel_impact.items():
-        print(f"  {metric}:")
-        print(f"    With vessels: {stats['with_vessels_mean']:.3f}")
-        print(f"    Without vessels: {stats['without_vessels_mean']:.3f}")
-        print(f"    Difference: {stats['difference']:.3f} ({stats['percent_change']:+.1f}%)")
-    
-    print()
-    return vessel_impact
-
-def create_temporal_visualizations(df_metrics):
-    """Create visualizations of temporal patterns in community metrics"""
-    print("5. CREATING TEMPORAL PATTERN VISUALIZATIONS")
+    print(f"\n💾 SAVING COMMUNITY METRICS DATASETS")
     print("-" * 45)
     
-    plt.style.use('default')
-    sns.set_palette("husl")
+    # Save main dataset (vessel-naive for general use)
+    output_file = paths.processed_data / "community_metrics_dataset.parquet"
+    community_df.to_parquet(output_file, index=False)
     
-    # Create comprehensive temporal analysis figure
-    fig, axes = plt.subplots(2, 3, figsize=(18, 12))
-    fig.suptitle('Community Temporal Patterns - 2021', fontsize=16, fontweight='bold')
+    # Save vessel-aware dataset for impact analysis
+    community_with_vessels = community_df.copy()
+    for vessel_col, vessel_values in vessel_data.items():
+        community_with_vessels[vessel_col] = vessel_values
     
-    # 1. Seasonal patterns (by month)
-    ax1 = axes[0, 0]
-    monthly_fish = df_metrics.groupby('month')['total_fish_intensity'].mean()
-    monthly_fish.plot(kind='bar', ax=ax1, color='skyblue')
-    ax1.set_title('Seasonal Fish Activity Pattern')
-    ax1.set_xlabel('Month')
-    ax1.set_ylabel('Mean Fish Intensity')
-    ax1.tick_params(axis='x', rotation=0)
+    vessel_output_file = paths.processed_data / "community_metrics_with_vessels.parquet"
+    community_with_vessels.to_parquet(vessel_output_file, index=False)
     
-    # 2. Diel patterns (by hour)
-    ax2 = axes[0, 1]
-    hourly_fish = df_metrics.groupby('hour_of_day')['total_fish_intensity'].mean()
-    hourly_fish.plot(ax=ax2, marker='o', color='orange')
-    ax2.set_title('Diel Fish Activity Pattern')
-    ax2.set_xlabel('Hour of Day')
-    ax2.set_ylabel('Mean Fish Intensity')
-    ax2.set_xlim(0, 23)
+    # Count different column types
+    community_metrics = [col for col in community_df.columns if any(
+        keyword in col.lower() for keyword in 
+        ['fish', 'dolphin', 'biological', 'species', 'shannon', 'evenness', 'dominance', 'diversity', 'richness']
+    )]
+    temporal_cols = ['hour', 'day_of_year', 'month', 'season', 'is_day', 'datetime']
     
-    # 3. Species richness by season
-    ax3 = axes[0, 2]
-    seasonal_richness = df_metrics.groupby('season')['fish_species_richness'].mean()
-    seasonal_richness.plot(kind='bar', ax=ax3, color='lightgreen')
-    ax3.set_title('Seasonal Species Richness')
-    ax3.set_xlabel('Season')
-    ax3.set_ylabel('Mean Species Count')
-    ax3.tick_params(axis='x', rotation=45)
+    print(f"✓ PRIMARY dataset (generalizable) saved: {output_file}")
+    print(f"✓ IMPACT dataset (with vessels) saved: {vessel_output_file}")
+    print(f"✓ Dataset shape: {community_df.shape}")
+    print(f"✓ Records: {len(community_df):,}")
+    print(f"✓ Column breakdown (primary dataset):")
+    print(f"  • Community metrics: {len(community_metrics)}")
+    print(f"  • Acoustic indices: {len(acoustic_indices)}")
+    print(f"  • Environmental: {env_added}")
+    print(f"  • Temporal: {len(temporal_cols)}")
+    print(f"  • Other (station): 1")
+    print(f"✓ Impact dataset adds: vessel_activity, vessel_present")
     
-    # 4. Activity levels distribution
-    ax4 = axes[1, 0]
-    activity_levels = df_metrics[['any_fish_activity', 'fish_activity_75th', 'fish_activity_90th']].sum()
-    activity_levels.plot(kind='bar', ax=ax4, color=['lightcoral', 'gold', 'red'])
-    ax4.set_title('Activity Level Frequencies')
-    ax4.set_xlabel('Activity Threshold')
-    ax4.set_ylabel('Number of Time Periods')
-    ax4.tick_params(axis='x', rotation=45)
+    # Create summary statistics
+    summary_dict = create_summary_report(community_df, community_metrics, acoustic_indices, 
+                                       fish_species, dolphin_species, unknown_bio)
     
-    # 5. Station comparison
-    ax5 = axes[1, 1]
-    station_fish = df_metrics.groupby('station')['total_fish_intensity'].mean()
-    station_fish.plot(kind='bar', ax=ax5, color='lightblue')
-    ax5.set_title('Fish Activity by Station')
-    ax5.set_xlabel('Station')
-    ax5.set_ylabel('Mean Fish Intensity')
-    ax5.tick_params(axis='x', rotation=0)
-    
-    # 6. Dolphins vs Fish activity
-    ax6 = axes[1, 2]
-    ax6.scatter(df_metrics['total_fish_intensity'], df_metrics['total_dolphin_activity'], 
-                alpha=0.5, s=1)
-    ax6.set_title('Fish vs Dolphin Activity')
-    ax6.set_xlabel('Total Fish Intensity')
-    ax6.set_ylabel('Total Dolphin Activity')
-    
-    plt.tight_layout()
-    temporal_file = FIGURE_DIR / "03_community_temporal_patterns.png"
-    plt.savefig(temporal_file, dpi=300, bbox_inches='tight')
-    plt.close()
-    print(f"✓ Temporal patterns saved: {temporal_file}")
-
-def create_distribution_visualizations(df_metrics):
-    """Create visualizations of community metrics distributions"""
-    print("6. CREATING DISTRIBUTION VISUALIZATIONS")
-    print("-" * 40)
-    
-    # Community metrics distributions
-    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    fig.suptitle('Community Metrics Distributions - 2021', fontsize=16, fontweight='bold')
-    
-    # 1. Total fish intensity distribution
-    ax1 = axes[0, 0]
-    df_metrics['total_fish_intensity'].hist(bins=50, ax=ax1, color='skyblue', alpha=0.7)
-    ax1.set_title('Total Fish Intensity Distribution')
-    ax1.set_xlabel('Fish Intensity')
-    ax1.set_ylabel('Frequency')
-    ax1.axvline(df_metrics['total_fish_intensity'].mean(), color='red', linestyle='--', label=f'Mean: {df_metrics["total_fish_intensity"].mean():.2f}')
-    ax1.legend()
-    
-    # 2. Species richness distribution  
-    ax2 = axes[0, 1]
-    df_metrics['fish_species_richness'].hist(bins=range(int(df_metrics['fish_species_richness'].max())+2), 
-                                           ax=ax2, color='lightgreen', alpha=0.7)
-    ax2.set_title('Species Richness Distribution')
-    ax2.set_xlabel('Number of Species')
-    ax2.set_ylabel('Frequency')
-    
-    # 3. Total biological activity distribution
-    ax3 = axes[1, 0]
-    df_metrics['total_biological_activity'].hist(bins=50, ax=ax3, color='orange', alpha=0.7)
-    ax3.set_title('Total Biological Activity Distribution')
-    ax3.set_xlabel('Biological Activity')
-    ax3.set_ylabel('Frequency')
-    
-    # 4. Activity summary statistics
-    ax4 = axes[1, 1]
-    summary_stats = pd.DataFrame({
-        'Total Fish': df_metrics['total_fish_intensity'].describe(),
-        'Species Richness': df_metrics['fish_species_richness'].describe(),
-        'Total Biological': df_metrics['total_biological_activity'].describe()
-    })
-    
-    # Create text summary
-    summary_text = f"""
-COMMUNITY METRICS SUMMARY
-
-Total Fish Intensity:
-  Mean: {df_metrics['total_fish_intensity'].mean():.3f}
-  Std:  {df_metrics['total_fish_intensity'].std():.3f}
-  Max:  {df_metrics['total_fish_intensity'].max():.3f}
-
-Species Richness:
-  Mean: {df_metrics['fish_species_richness'].mean():.3f}  
-  Max:  {int(df_metrics['fish_species_richness'].max())} species
-
-Activity Frequencies:
-  Any Activity: {df_metrics['any_fish_activity'].sum():,} periods ({df_metrics['any_fish_activity'].mean()*100:.1f}%)
-  75th Percentile: {df_metrics['fish_activity_75th'].sum():,} periods ({df_metrics['fish_activity_75th'].mean()*100:.1f}%)
-  90th Percentile: {df_metrics['fish_activity_90th'].sum():,} periods ({df_metrics['fish_activity_90th'].mean()*100:.1f}%)
-"""
-    
-    ax4.text(0.05, 0.95, summary_text, transform=ax4.transAxes, fontsize=10,
-             verticalalignment='top', fontfamily='monospace')
-    ax4.set_xlim(0, 1)
-    ax4.set_ylim(0, 1) 
-    ax4.axis('off')
-    
-    plt.tight_layout()
-    dist_file = FIGURE_DIR / "03_community_metrics_distributions.png"
-    plt.savefig(dist_file, dpi=300, bbox_inches='tight')
-    plt.close()
-    print(f"✓ Distributions saved: {dist_file}")
-
-def create_vessel_impact_visualization(df_metrics, vessel_impact):
-    """Create visualization of vessel impact on biological community"""
-    print("7. CREATING VESSEL IMPACT VISUALIZATION")
-    print("-" * 40)
-    
-    if not vessel_impact:
-        print("⚠️ No vessel impact data - skipping visualization")
-        return
-        
-    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    fig.suptitle('Vessel Impact on Biological Community - 2021', fontsize=16, fontweight='bold')
-    
-    # Extract comparison data
-    metrics = list(vessel_impact.keys())
-    with_vessels = [vessel_impact[m]['with_vessels_mean'] for m in metrics]
-    without_vessels = [vessel_impact[m]['without_vessels_mean'] for m in metrics]
-    
-    # 1. Bar comparison
-    ax1 = axes[0, 0]
-    x = np.arange(len(metrics))
-    width = 0.35
-    
-    ax1.bar(x - width/2, with_vessels, width, label='With Vessels', color='red', alpha=0.7)
-    ax1.bar(x + width/2, without_vessels, width, label='Without Vessels', color='blue', alpha=0.7)
-    
-    ax1.set_title('Community Metrics: With vs Without Vessels')
-    ax1.set_ylabel('Mean Activity Level')
-    ax1.set_xticks(x)
-    ax1.set_xticklabels([m.replace('_', ' ').title() for m in metrics], rotation=45)
-    ax1.legend()
-    
-    # 2. Percent change
-    ax2 = axes[0, 1]
-    percent_changes = [vessel_impact[m]['percent_change'] for m in metrics]
-    colors = ['red' if x < 0 else 'green' for x in percent_changes]
-    
-    bars = ax2.bar(range(len(metrics)), percent_changes, color=colors, alpha=0.7)
-    ax2.set_title('Percent Change with Vessel Presence')
-    ax2.set_ylabel('Percent Change (%)')
-    ax2.set_xticks(range(len(metrics)))
-    ax2.set_xticklabels([m.replace('_', ' ').title() for m in metrics], rotation=45)
-    ax2.axhline(y=0, color='black', linestyle='-', alpha=0.3)
-    
-    # Add value labels on bars
-    for bar, pct in zip(bars, percent_changes):
-        height = bar.get_height()
-        ax2.text(bar.get_x() + bar.get_width()/2., height + (1 if height >= 0 else -3), 
-                f'{pct:+.1f}%', ha='center', va='bottom' if height >= 0 else 'top')
-    
-    # 3. Sample counts
-    ax3 = axes[1, 0]
-    vessel_counts = [vessel_impact[metrics[0]]['with_vessels_count'], vessel_impact[metrics[0]]['without_vessels_count']]
-    ax3.pie(vessel_counts, labels=['With Vessels', 'Without Vessels'], autopct='%1.1f%%', 
-            colors=['red', 'blue'])
-    ax3.set_title('Time Period Distribution')
-    
-    # 4. Summary statistics table
-    ax4 = axes[1, 1]
-    summary_text = "VESSEL IMPACT SUMMARY\n" + "="*25 + "\n\n"
-    
-    for metric in metrics:
-        stats = vessel_impact[metric]
-        summary_text += f"{metric.replace('_', ' ').title()}:\n"
-        summary_text += f"  With vessels: {stats['with_vessels_mean']:.3f} (n={stats['with_vessels_count']})\n"
-        summary_text += f"  Without: {stats['without_vessels_mean']:.3f} (n={stats['without_vessels_count']})\n"
-        summary_text += f"  Change: {stats['percent_change']:+.1f}%\n\n"
-    
-    ax4.text(0.05, 0.95, summary_text, transform=ax4.transAxes, fontsize=9,
-             verticalalignment='top', fontfamily='monospace')
-    ax4.set_xlim(0, 1)
-    ax4.set_ylim(0, 1)
-    ax4.axis('off')
-    
-    plt.tight_layout()
-    vessel_file = FIGURE_DIR / "03_vessel_impact_on_biology.png"
-    plt.savefig(vessel_file, dpi=300, bbox_inches='tight')
-    plt.close()
-    print(f"✓ Vessel impact visualization saved: {vessel_file}")
-
-def save_results(df_metrics, vessel_impact, fish_species, dolphin_species):
-    """Save community metrics and analysis results"""
-    print("8. SAVING RESULTS")
-    print("-" * 20)
-    
-    # Save community metrics dataset
-    output_file = OUTPUT_DIR / "community_metrics.parquet"
-    df_metrics.to_parquet(output_file, index=False)
-    print(f"✓ Community metrics saved: {output_file}")
-    
-    # Create comprehensive summary
-    summary_stats = {
-        'generation_timestamp': datetime.now().isoformat(),
-        'dataset_summary': {
-            'total_records': len(df_metrics),
-            'stations': sorted(df_metrics['station'].unique().tolist()),
-            'date_range': (df_metrics['datetime'].min().isoformat(), df_metrics['datetime'].max().isoformat()),
-            'temporal_coverage': {
-                'months': sorted(df_metrics['month'].unique().tolist()),
-                'hours': sorted(df_metrics['hour_of_day'].unique().tolist())
-            }
-        },
-        'species_categories': {
-            'fish_species': fish_species,
-            'dolphin_species': dolphin_species,
-            'fish_count': len(fish_species),
-            'dolphin_count': len(dolphin_species)
-        },
-        'community_metrics': {
-            'total_fish_intensity': {
-                'mean': float(df_metrics['total_fish_intensity'].mean()),
-                'std': float(df_metrics['total_fish_intensity'].std()), 
-                'max': float(df_metrics['total_fish_intensity'].max()),
-                'min': float(df_metrics['total_fish_intensity'].min())
-            },
-            'fish_species_richness': {
-                'mean': float(df_metrics['fish_species_richness'].mean()),
-                'max': int(df_metrics['fish_species_richness'].max()),
-                'min': int(df_metrics['fish_species_richness'].min())
-            },
-            'activity_frequencies': {
-                'any_activity_periods': int(df_metrics['any_fish_activity'].sum()),
-                'any_activity_percent': float(df_metrics['any_fish_activity'].mean() * 100),
-                'high_activity_75th_periods': int(df_metrics['fish_activity_75th'].sum()),
-                'high_activity_90th_periods': int(df_metrics['fish_activity_90th'].sum())
-            }
-        },
-        'vessel_impact': vessel_impact,
-        'target_variables': [
-            'total_fish_intensity', 'fish_species_richness', 'total_dolphin_activity',
-            'total_biological_activity', 'any_fish_activity', 'fish_activity_75th', 'fish_activity_90th'
-        ]
-    }
-    
-    # Save summary report
-    summary_file = OUTPUT_DIR / "community_patterns_summary.json"
+    # Save summary
+    summary_file = paths.processed_data / "community_metrics_summary.json"
     with open(summary_file, 'w') as f:
-        json.dump(summary_stats, f, indent=2, default=str)
-    print(f"✓ Patterns summary saved: {summary_file}")
+        json.dump(summary_dict, f, indent=2, default=str)
     
-    # Display key results
-    print(f"\nCOMMUNITY METRICS SUMMARY:")
-    print(f"Target variables created: {len(summary_stats['target_variables'])}")
-    print(f"Fish species analyzed: {len(fish_species)}")
-    print(f"Mean fish intensity: {summary_stats['community_metrics']['total_fish_intensity']['mean']:.3f}")
-    print(f"Max species richness: {summary_stats['community_metrics']['fish_species_richness']['max']} species")
-    print(f"Active periods: {summary_stats['community_metrics']['activity_frequencies']['any_activity_percent']:.1f}%")
-
-def main():
-    """Main execution function"""
-    print("Starting community metrics pipeline...")
+    print(f"✓ Summary report saved: {summary_file}")
     
-    # Load data
-    df = load_aligned_dataset()
-    
-    # Identify species categories
-    fish_species, dolphin_species, vessel_anthro, unknown_bio = identify_species_columns(df)
-    
-    # Create community metrics
-    df_metrics = create_community_metrics(df, fish_species, dolphin_species, unknown_bio)
-    
-    # Analyze vessel impact
-    vessel_impact = analyze_vessel_impact(df, df_metrics, vessel_anthro)
-    
-    # Create visualizations
-    create_temporal_visualizations(df_metrics)
-    create_distribution_visualizations(df_metrics)
-    create_vessel_impact_visualization(df_metrics, vessel_impact)
-    
-    # Save results
-    save_results(df_metrics, vessel_impact, fish_species, dolphin_species)
+    # Create visualization
+    create_community_overview_plot(community_df, community_metrics[:8], paths)
     
     print()
-    print("="*60)
-    print("COMMUNITY METRICS COMPLETE")
-    print("="*60)
-    print(f"Key outputs:")
-    print(f"- Community metrics: {OUTPUT_DIR / 'community_metrics.parquet'}")
-    print(f"- Patterns summary: {OUTPUT_DIR / 'community_patterns_summary.json'}")
-    print(f"- Temporal patterns: {FIGURE_DIR / '03_community_temporal_patterns.png'}")
-    print(f"- Distributions: {FIGURE_DIR / '03_community_metrics_distributions.png'}")
-    print(f"- Vessel impact: {FIGURE_DIR / '03_vessel_impact_on_biology.png'}")
+    print("=" * 60)
+    print("🎉 COMMUNITY METRICS CALCULATION COMPLETED!")
+    print("=" * 60)
+    print(f"📊 KEY RESULTS:")
+    print(f"   • Biological species: {len(fish_species)} fish + 1 dolphin + {len(unknown_bio)} other")
+    print(f"   • Approaches: Binary (presence/absence) + Intensity (fish only)")
+    print(f"   • Mean species richness (binary): {community_df['total_biological_activity'].mean():.2f}")
+    print(f"   • Community activity: {community_df['any_biological_activity'].mean()*100:.1f}% of time periods")
+    print(f"   • Two datasets: General use + Impact analysis (with vessels)")
+    print(f"   • Dataset ready for correlation analysis (Script 4)")
+    print()
+    print("🔄 READY FOR SCRIPT 4: Acoustic-Community Correlation Analysis")
+    
+    return community_df
+
+
+def create_summary_report(community_df, community_metrics, acoustic_indices, 
+                         fish_species, dolphin_species, unknown_bio):
+    """Create comprehensive summary report."""
+    
+    summary = {
+        'generation_timestamp': datetime.now().isoformat(),
+        'approach': 'presence_absence_binary',
+        'dataset_info': {
+            'total_records': len(community_df),
+            'date_range': {
+                'start': community_df['datetime'].min(),
+                'end': community_df['datetime'].max()
+            },
+            'stations': sorted(community_df['station'].unique()),
+            'total_columns': len(community_df.columns)
+        },
+        'species_info': {
+            'fish_species': len(fish_species),
+            'dolphin_call_types_combined': len(dolphin_species),
+            'unknown_biological': len(unknown_bio),
+            'total_biological_species': len(fish_species) + (1 if dolphin_species else 0) + len(unknown_bio)
+        },
+        'community_metrics_summary': {},
+        'column_counts': {
+            'community_metrics': len(community_metrics),
+            'acoustic_indices': len(acoustic_indices),
+            'environmental': len([c for c in community_df.columns if 'temp' in c.lower() or 'depth' in c.lower() or 'spl' in c.lower()]),
+            'temporal': 6
+        }
+    }
+    
+    # Add summary statistics for key community metrics
+    key_metrics = ['total_biological_activity', 'fish_species_richness_binary', 'fish_activity_intensity_sum',
+                   'shannon_diversity', 'any_biological_activity', 'any_fish_activity']
+    
+    for metric in key_metrics:
+        if metric in community_df.columns:
+            summary['community_metrics_summary'][metric] = {
+                'mean': float(community_df[metric].mean()),
+                'std': float(community_df[metric].std()),
+                'min': float(community_df[metric].min()),
+                'max': float(community_df[metric].max())
+            }
+    
+    return summary
+
+
+def create_community_overview_plot(community_df, key_metrics, paths):
+    """Create overview visualization of community metrics."""
+    
+    print("📈 Creating community metrics overview plot...")
+    
+    fig, axes = plt.subplots(2, 2, figsize=(16, 12))
+    fig.suptitle('Community Metrics Overview (Presence/Absence Approach)', 
+                 fontsize=16, fontweight='bold')
+    
+    # Plot 1: Species richness distribution
+    ax1 = axes[0, 0]
+    richness_counts = community_df['total_biological_activity'].value_counts().sort_index()
+    ax1.bar(richness_counts.index, richness_counts.values, alpha=0.7, color='steelblue')
+    ax1.set_xlabel('Number of Species Present')
+    ax1.set_ylabel('Number of Time Periods')
+    ax1.set_title('Species Richness Distribution (Binary)')
+    ax1.grid(True, alpha=0.3)
+    
+    # Add value labels
+    for i, v in zip(richness_counts.index, richness_counts.values):
+        ax1.text(i, v + max(richness_counts.values)*0.01, str(v), ha='center', va='bottom', fontsize=9)
+    
+    # Plot 2: Activity patterns by hour
+    ax2 = axes[0, 1]
+    hourly_activity = community_df.groupby('hour')['any_biological_activity'].mean()
+    ax2.plot(hourly_activity.index, hourly_activity.values * 100, 'o-', linewidth=2, markersize=4)
+    ax2.set_xlabel('Hour of Day')
+    ax2.set_ylabel('% Time Periods with Activity')
+    ax2.set_title('Diel Pattern of Biological Activity')
+    ax2.grid(True, alpha=0.3)
+    ax2.set_xticks(range(0, 24, 4))
+    
+    # Plot 3: Seasonal patterns
+    ax3 = axes[1, 0]
+    seasonal_stats = community_df.groupby('season').agg({
+        'total_biological_activity': 'mean',
+        'any_biological_activity': lambda x: x.mean() * 100
+    })
+    
+    season_order = ['Spring', 'Summer', 'Fall', 'Winter']
+    seasonal_reordered = seasonal_stats.reindex(season_order)
+    
+    x = range(len(season_order))
+    width = 0.35
+    
+    bars1 = ax3.bar([i - width/2 for i in x], seasonal_reordered['total_biological_activity'], 
+                    width, label='Mean Species Richness', alpha=0.7)
+    ax3_twin = ax3.twinx()
+    bars2 = ax3_twin.bar([i + width/2 for i in x], seasonal_reordered['any_biological_activity'], 
+                         width, label='% Time with Activity', alpha=0.7, color='orange')
+    
+    ax3.set_xlabel('Season')
+    ax3.set_ylabel('Mean Species Richness', color='blue')
+    ax3_twin.set_ylabel('% Time with Activity', color='orange')
+    ax3.set_title('Seasonal Community Patterns')
+    ax3.set_xticks(x)
+    ax3.set_xticklabels(season_order)
+    
+    # Plot 4: Station differences
+    ax4 = axes[1, 1]
+    station_stats = community_df.groupby('station').agg({
+        'total_biological_activity': 'mean',
+        'shannon_diversity': 'mean',
+        'any_biological_activity': lambda x: x.mean() * 100
+    })
+    
+    stations = station_stats.index
+    x = range(len(stations))
+    width = 0.25
+    
+    ax4.bar([i - width for i in x], station_stats['total_biological_activity'], 
+            width, label='Mean Richness', alpha=0.7)
+    ax4.bar(x, station_stats['shannon_diversity'], 
+            width, label='Shannon Diversity', alpha=0.7)
+    ax4_twin = ax4.twinx()
+    ax4_twin.bar([i + width for i in x], station_stats['any_biological_activity'], 
+                 width, label='% Activity', alpha=0.7, color='red')
+    
+    ax4.set_xlabel('Station')
+    ax4.set_ylabel('Community Metrics')
+    ax4_twin.set_ylabel('% Time with Activity', color='red')
+    ax4.set_title('Station Differences')
+    ax4.set_xticks(x)
+    ax4.set_xticklabels(stations)
+    ax4.legend(loc='upper left')
+    ax4_twin.legend(loc='upper right')
+    
+    plt.tight_layout()
+    
+    # Save plot
+    fig_path = paths.get_figure_path('03_community_metrics_overview.png')
+    plt.savefig(fig_path, dpi=300, bbox_inches='tight')
+    plt.close()
+    
+    print(f"✓ Community overview plot saved: {fig_path}")
+
 
 if __name__ == "__main__":
-    main()
+    community_dataset = main()
