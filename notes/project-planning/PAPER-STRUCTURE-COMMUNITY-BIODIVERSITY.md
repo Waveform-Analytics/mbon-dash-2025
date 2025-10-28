@@ -266,23 +266,3 @@
 
 ---
 
-## Success Metrics
-
-### Publication Success
-- [ ] Acceptance in target journal within 6 months
-- [ ] Positive reviewer feedback on novel approach
-- [ ] Citation by marine monitoring programs
-
-### Scientific Impact
-- [ ] Framework adopted by other research groups
-- [ ] Integration into existing monitoring protocols
-- [ ] Follow-up studies in different marine ecosystems
-
-### Practical Impact
-- [ ] Implementation by marine management agencies
-- [ ] Integration into adaptive monitoring programs
-- [ ] Cost savings demonstrated in operational monitoring
-
----
-
-*This paper structure positions the work to address the core question your colleagues keep asking while building on your existing strong analysis foundation. The community focus makes it broadly applicable while the species-level validation provides the mechanistic understanding that builds scientific confidence.*

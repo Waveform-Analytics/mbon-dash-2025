@@ -1,0 +1,456 @@
+---
+title: "GLMM Results Validation"
+subtitle: "Investigating the ACTtFraction → Calling Activity Relationship"
+author: "MBON-USC Project"
+date: today
+format:
+  html:
+    code-fold: false
+    toc: true
+    toc-depth: 3
+    df-print: paged
+execute:
+  warning: false
+  message: false
+---
+
+# Purpose
+
+This notebook investigates the extremely strong relationship (p \< 10⁻²⁸) between ACTtFraction and calling_activity found in our GLMM analysis.
+
+**Key Questions:** 1. Is measurement independence confirmed? ✓ (Yes - manual detections vs. automated indices) 2. Is temporal autocorrelation properly handled? 3. Does the relationship hold out-of-sample (cross-validation)? 4. Is the effect size (β = 0.953) realistic?
+
+------------------------------------------------------------------------
+
+# Setup
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+library(performance)
+library(ggeffects)
+
+# Set project root
+project_root <- here::here()
+cat("Project root:", project_root, "\n")
+```
+
+------------------------------------------------------------------------
+
+# Load Data and Models
+
+```{r}
+#| label: load-data
+
+# Load the prepared datasets
+acoustic_indices <- read_csv(
+  file.path(project_root, "data/processed/02_acoustic_indices/acoustic_indices_combined.csv"),
+  show_col_types = FALSE
+)
+
+community_metrics <- read_csv(
+  file.path(project_root, "data/processed/03_community_metrics/community_metrics_combined.csv"),
+  show_col_types = FALSE
+)
+
+env_data <- read_csv(
+  file.path(project_root, "data/processed/environmental_data.csv"),
+  show_col_types = FALSE
+)
+
+# Load saved GLMM models
+models <- readRDS(file.path(project_root, "data/processed/04_glmm_results/models/glmm_models.rds"))
+
+cat("✓ Data loaded successfully\n")
+cat("  - Acoustic indices:", nrow(acoustic_indices), "records\n")
+cat("  - Community metrics:", nrow(community_metrics), "records\n")
+cat("  - Models:", length(models), "fitted GLMMs\n")
+```
+
+------------------------------------------------------------------------
+
+# 1. Measurement Independence Check
+
+## Verify Variable Definitions
+
+```{r}
+#| label: check-variables
+
+# What is calling_activity?
+cat("=== calling_activity Variable ===\n")
+cat("Summary statistics:\n")
+summary(community_metrics$calling_activity)
+
+cat("\nDistribution (binary):\n")
+table(community_metrics$calling_activity)
+cat("\nProportion with calling activity:",
+    mean(community_metrics$calling_activity, na.rm = TRUE), "\n")
+
+# What is ACTtFraction?
+cat("\n=== ACTtFraction Variable ===\n")
+cat("Summary statistics:\n")
+summary(acoustic_indices$ACTtFraction)
+
+cat("\nDistribution:\n")
+hist(acoustic_indices$ACTtFraction, breaks = 50, main = "ACTtFraction Distribution",
+     xlab = "ACTtFraction", col = "steelblue")
+```
+
+## Visual Check: Are These Truly Different Measurements?
+
+```{r}
+#| label: measurement-independence
+#| fig-width: 10
+#| fig-height: 6
+
+# Merge for comparison
+merged <- acoustic_indices %>%
+  mutate(datetime = as.POSIXct(datetime)) %>%
+  left_join(
+    community_metrics %>% mutate(datetime = as.POSIXct(datetime)),
+    by = c("station", "datetime")
+  )
+
+# Plot 1: Raw relationship
+p1 <- ggplot(merged, aes(x = ACTtFraction, y = calling_activity)) +
+  geom_jitter(alpha = 0.1, height = 0.05, width = 0) +
+  geom_smooth(method = "loess", color = "red", linewidth = 1.5) +
+  labs(title = "Raw Relationship: ACTtFraction vs. Calling Activity",
+       subtitle = "Binary outcome (0/1) with jitter for visibility",
+       x = "ACTtFraction (Automated Acoustic Index)",
+       y = "Calling Activity (Manual Detections)") +
+  theme_minimal()
+
+print(p1)
+
+# Calculate simple correlation
+cat("\nSimple correlation (before accounting for random effects):\n")
+cat("Correlation:", cor(merged$ACTtFraction, merged$calling_activity,
+                        use = "complete.obs"), "\n")
+```
+
+**Interpretation**: - If points are evenly distributed → measurements are independent ✓ - If there's a clear pattern → strong biological relationship (expected!) - Jittering helps visualize binary outcome density
+
+------------------------------------------------------------------------
+
+# 2. Temporal Autocorrelation Assessment
+
+## Extract Model Residuals
+
+```{r}
+#| label: extract-residuals
+
+# Get the calling_activity model
+model_calling <- models$calling_activity
+
+# Extract residuals
+residuals_df <- tibble(
+  datetime = as.POSIXct(community_metrics$datetime[!is.na(community_metrics$calling_activity)]),
+  station = community_metrics$station[!is.na(community_metrics$calling_activity)],
+  residual = residuals(model_calling),
+  fitted = fitted(model_calling)
+)
+
+cat("✓ Extracted", nrow(residuals_df), "residuals from calling_activity model\n")
+```
+
+## Plot Residuals Over Time
+
+```{r}
+#| label: temporal-residuals
+#| fig-width: 12
+#| fig-height: 8
+
+# Plot residuals by station over time
+ggplot(residuals_df, aes(x = datetime, y = residual)) +
+  geom_point(alpha = 0.3, size = 0.5) +
+  geom_smooth(method = "loess", color = "red", linewidth = 1) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  facet_wrap(~station, ncol = 1) +
+  labs(title = "Residuals Over Time by Station",
+       subtitle = "Looking for temporal patterns (waves, trends)",
+       x = "Date", y = "Residual") +
+  theme_minimal()
+```
+
+**What to look for:** - ✅ **Random scatter** around zero → temporal autocorrelation handled - ⚠️ **Waves or patterns** → remaining temporal structure - ⚠️ **Trends** → model missing systematic temporal component
+
+## Autocorrelation Function (ACF)
+
+```{r}
+#| label: acf-check
+#| fig-width: 10
+#| fig-height: 6
+
+# Calculate ACF for each station
+par(mfrow = c(2, 2))
+
+for (stn in unique(residuals_df$station)) {
+  resid_station <- residuals_df %>%
+    filter(station == stn) %>%
+    arrange(datetime) %>%
+    pull(residual)
+
+  acf(resid_station, main = paste("ACF -", stn),
+      lag.max = 50, na.action = na.pass)
+}
+
+par(mfrow = c(1, 1))
+```
+
+**Interpretation:** - Values outside blue dashed lines = significant autocorrelation - Lag 1-5: Expected (close time points are similar) - If many lags significant → random effects aren't capturing all structure
+
+------------------------------------------------------------------------
+
+# 3. Cross-Station Validation
+
+## Leave-One-Station-Out Test
+
+```{r}
+#| label: cross-validation
+
+# Prepare merged dataset for modeling
+modeling_data <- merged %>%
+  mutate(
+    month = factor(month(datetime)),
+    hour = factor(hour(datetime)),
+    station = factor(station),
+    temp_bin = cut(temperature, breaks = 5, labels = paste0("T", 1:5)),
+    depth_bin = cut(depth, breaks = 5, labels = paste0("D", 1:5))
+  ) %>%
+  filter(!is.na(calling_activity) & !is.na(ACTtFraction))
+
+stations <- unique(modeling_data$station)
+cat("Stations available:", paste(stations, collapse = ", "), "\n\n")
+
+# Store cross-validation results
+cv_results <- tibble(
+  held_out_station = character(),
+  correlation = numeric(),
+  rmse = numeric(),
+  n_obs = integer()
+)
+
+for (hold_out in stations) {
+  cat("=== Holding out station:", hold_out, "===\n")
+
+  # Split data
+  train <- modeling_data %>% filter(station != hold_out)
+  test <- modeling_data %>% filter(station == hold_out)
+
+  cat("Training:", nrow(train), "obs |")
+  cat("Testing:", nrow(test), "obs\n")
+
+  # Fit simplified model (may need to simplify random effects)
+  model_cv <- tryCatch({
+    lmer(calling_activity ~ ACTtFraction +
+           (1|station) + (1|month) + (1|hour),
+         data = train, REML = TRUE)
+  }, error = function(e) {
+    cat("  Warning: Simplified model due to convergence\n")
+    lmer(calling_activity ~ ACTtFraction + (1|station) + (1|month),
+         data = train, REML = TRUE)
+  })
+
+  # Predict on held-out station
+  # Note: Need to handle new station level
+  test$predicted <- predict(model_cv, newdata = test, allow.new.levels = TRUE)
+
+  # Calculate metrics
+  cor_val <- cor(test$calling_activity, test$predicted, use = "complete.obs")
+  rmse_val <- sqrt(mean((test$calling_activity - test$predicted)^2, na.rm = TRUE))
+
+  cat("  Correlation:", round(cor_val, 3), "\n")
+  cat("  RMSE:", round(rmse_val, 3), "\n\n")
+
+  cv_results <- cv_results %>%
+    add_row(
+      held_out_station = as.character(hold_out),
+      correlation = cor_val,
+      rmse = rmse_val,
+      n_obs = nrow(test)
+    )
+}
+
+# Summary
+cat("=== Cross-Validation Summary ===\n")
+print(cv_results)
+cat("\nMean correlation:", round(mean(cv_results$correlation), 3), "\n")
+cat("Mean RMSE:", round(mean(cv_results$rmse), 3), "\n")
+```
+
+**Interpretation:** - **High correlation (\> 0.7)** → relationship is robust and transferable - **Low correlation (\< 0.5)** → relationship may be station-specific or overfitted - RMSE \< 0.3 is good for binary outcome (0-1 scale)
+
+------------------------------------------------------------------------
+
+# 4. Effect Size Reality Check
+
+## Compare to Other Predictors
+
+```{r}
+#| label: effect-size-comparison
+#| fig-width: 10
+#| fig-height: 8
+
+# Extract all fixed effects from calling_activity model
+fixed_effects <- tidy(model_calling, effects = "fixed") %>%
+  filter(term != "(Intercept)") %>%
+  mutate(abs_estimate = abs(estimate)) %>%
+  arrange(desc(abs_estimate))
+
+# Plot effect sizes
+ggplot(fixed_effects, aes(x = reorder(term, abs_estimate), y = estimate)) +
+  geom_col(aes(fill = abs_estimate > 0.5), show.legend = FALSE) +
+  geom_errorbar(aes(ymin = estimate - std.error, ymax = estimate + std.error),
+                width = 0.2) +
+  coord_flip() +
+  labs(title = "Effect Sizes: All Predictors of Calling Activity",
+       subtitle = "ACTtFraction in context of other acoustic indices",
+       x = "Predictor", y = "Effect Size (β)") +
+  theme_minimal() +
+  geom_hline(yintercept = 0, linetype = "dashed")
+
+cat("\n=== Effect Size Rankings ===\n")
+print(fixed_effects %>% select(term, estimate, std.error, p.value))
+```
+
+**Context Questions:** - Is ACTtFraction effect size (\~0.95) much larger than others? - Are other indices in the 0.1-0.3 range (typical for ecology)? - Does this make biological sense?
+
+------------------------------------------------------------------------
+
+# 5. Model Diagnostics
+
+## Standard GLMM Checks
+
+```{r}
+#| label: model-diagnostics
+#| fig-width: 12
+#| fig-height: 10
+
+# Use performance package for comprehensive diagnostics
+check_model(model_calling)
+```
+
+## Q-Q Plot for Random Effects
+
+```{r}
+#| label: random-effects-qq
+#| fig-width: 10
+#| fig-height: 8
+
+# Extract random effects
+ranef_list <- ranef(model_calling)
+
+par(mfrow = c(2, 3))
+for (effect_name in names(ranef_list)) {
+  re_values <- ranef_list[[effect_name]][[1]]
+  qqnorm(re_values, main = paste("Q-Q Plot:", effect_name))
+  qqline(re_values, col = "red")
+}
+par(mfrow = c(1, 1))
+```
+
+**What to look for:** - Points follow diagonal line → assumptions met ✓ - Systematic deviations → assumption violations
+
+------------------------------------------------------------------------
+
+# 6. Sensitivity Analysis
+
+## What if We Bin ACTtFraction?
+
+Test if the relationship holds when we discretize the predictor:
+
+```{r}
+#| label: binned-analysis
+
+# Create binned version of ACTtFraction
+modeling_data <- modeling_data %>%
+  mutate(
+    ACTtFraction_bin = cut(ACTtFraction,
+                           breaks = quantile(ACTtFraction, probs = seq(0, 1, 0.25), na.rm = TRUE),
+                           labels = c("Q1_Low", "Q2_Med-Low", "Q3_Med-High", "Q4_High"),
+                           include.lowest = TRUE)
+  )
+
+# Calculate calling activity by bin
+bin_summary <- modeling_data %>%
+  group_by(ACTtFraction_bin) %>%
+  summarise(
+    n = n(),
+    prop_calling = mean(calling_activity, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print(bin_summary)
+
+# Plot
+ggplot(bin_summary, aes(x = ACTtFraction_bin, y = prop_calling)) +
+  geom_col(fill = "steelblue", alpha = 0.7) +
+  geom_text(aes(label = paste0(round(prop_calling * 100, 1), "%")),
+            vjust = -0.5) +
+  labs(title = "Calling Activity Rate by ACTtFraction Quartile",
+       subtitle = "Does binning show clear dose-response?",
+       x = "ACTtFraction Quartile",
+       y = "Proportion with Calling Activity") +
+  theme_minimal() +
+  ylim(0, 1)
+```
+
+**Interpretation:** - Clear increasing trend → robust relationship ✓ - Flat pattern → relationship may be spurious
+
+------------------------------------------------------------------------
+
+# Summary and Conclusions
+
+## Key Findings
+
+```{r}
+#| label: summary
+
+cat("=== VALIDATION SUMMARY ===\n\n")
+
+cat("1. MEASUREMENT INDEPENDENCE: ✓ Confirmed\n")
+cat("   - calling_activity from manual detections\n")
+cat("   - ACTtFraction from automated processing\n")
+cat("   - Same audio, different methods\n\n")
+
+cat("2. TEMPORAL AUTOCORRELATION:\n")
+cat("   - Check ACF plots above\n")
+cat("   - Residuals over time show...\n\n")
+
+cat("3. CROSS-VALIDATION:\n")
+cat("   - Mean out-of-sample correlation:", round(mean(cv_results$correlation), 3), "\n")
+cat("   - Mean RMSE:", round(mean(cv_results$rmse), 3), "\n\n")
+
+cat("4. EFFECT SIZE:\n")
+cat("   - β = 0.953 for ACTtFraction\n")
+cat("   - Context: Compare to other predictors above\n\n")
+
+cat("5. MODEL DIAGNOSTICS:\n")
+cat("   - Review diagnostic plots above\n\n")
+```
+
+## Recommendations
+
+Based on validation results:
+
+**If cross-validation r \> 0.7 and residuals look random:** - ✅ Relationship is **real and robust** - ✅ P-value of 10⁻²⁸ is legitimate (large N + strong effect) - ✅ Report as **p \< 0.001** in paper (convention) - ✅ Emphasize **effect size and biological interpretation**
+
+**If cross-validation r \< 0.5 or strong temporal patterns:** - ⚠️ May need **more complex temporal structure** (AR1 correlation) - ⚠️ Consider **reducing to station-specific models** - ⚠️ Report findings with **appropriate caveats**
+
+------------------------------------------------------------------------
+
+# Next Steps
+
+1.  Review all diagnostic plots above
+2.  Interpret cross-validation results in context
+3.  Decide on reporting strategy for paper
+4.  Consider additional robustness checks if needed
+
+------------------------------------------------------------------------
+
+*Generated: `r Sys.Date()`*

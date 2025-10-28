@@ -6,10 +6,11 @@ This document provides a high-level overview of the project directory structure.
 
 ```
 mbon-dash-2025/
-├── 📂 dashboard/           # Next.js web dashboard application
-├── 📂 data/               # Data storage (raw, processed, outputs)
-├── 📂 docs/               # Generated documentation and GitHub Pages
-├── 📂 notes/              # Organized project documentation
+├── 📂 archive/            # Archived legacy directories (refs/, docs/, src/, tools/)
+├── 📂 dashboard/          # Next.js web dashboard application
+├── 📂 data/              # Data storage (raw, processed, outputs)
+├── 📂 notebooks/         # marimo notebooks for interactive analysis
+├── 📂 notes/             # Organized project documentation
 │   ├── 📂 project-planning/    # Core project docs (CLAUDE.md, PROJECT-PLAN.md, etc.)
 │   ├── 📂 analysis-methods/    # Statistical methodology documentation
 │   ├── 📂 dashboard/           # Web dashboard implementation notes
@@ -17,20 +18,13 @@ mbon-dash-2025/
 │   ├── 📂 tools/               # Package documentation
 │   ├── 📂 implementation/      # Status tracking files
 │   └── 📂 deprecated/          # Historical/outdated documentation
-├── 📂 python/             # Python analysis code and virtual environment
+├── 📂 python/            # Python analysis code and virtual environment
 │   ├── 📂 .venv/              # Python virtual environment
 │   ├── 📂 FRESH-START-26SEP2025/  # Latest analysis pipeline scripts
 │   ├── 📂 scripts/            # Utility and test scripts
 │   └── 📂 acoustic_vs_environmental/  # Previous analysis iterations
-├── 📂 refs/               # Academic references (PDFs)
-├── 📂 scripts/            # Build and workflow shell scripts
-├── 📂 src/                # mbon_pipeline package source code
-│   └── 📂 mbon_pipeline/      # Core pipeline package
-│       ├── 📂 core/           # ProjectPaths, AnalysisConfig
-│       ├── 📂 data/           # MBONDataLoader, TemporalAligner
-│       └── 📂 utils/          # Utility functions
-└── 📂 tools/              # Development utilities
-    └── editor-marimo-check.py  # Editor integration script
+├── 📂 renv/              # R environment dependencies
+└── 📂 scripts/           # Build and workflow shell scripts
 ```
 
 ## Key Files
@@ -50,24 +44,24 @@ mbon-dash-2025/
 ### For Development:
 1. **Analysis work**: Python scripts in `python/FRESH-START-26SEP2025/`
 2. **Dashboard work**: Next.js application in `dashboard/`
-3. **Package development**: Source code in `src/mbon_pipeline/`
+3. **Interactive analysis**: marimo notebooks in `notebooks/`
 4. **Documentation**: Organized notes in `notes/`
 
-### For Data Processing:
-```bash
-# Install the mbon_pipeline package
-source python/.venv/bin/activate
-uv pip install -e .
+## Archive Directory
 
-# Use in scripts
-from mbon_pipeline import MBONDataLoader, TemporalAligner, AnalysisConfig, ProjectPaths
-```
+The `archive/` directory contains legacy components that are no longer actively used:
+- **`src/`** - Old Python package attempt (mbon_pipeline)
+- **`tools/`** - Editor integration utilities  
+- **`docs/`** - Previously generated documentation
+- **`refs/`** - Academic reference PDFs
+
+These are preserved for reference but moved out of the main workspace.
 
 ## Maintenance Notes
 
 - **Active files**: Regularly updated and maintained
 - **Deprecated files**: Moved to `notes/deprecated/` but preserved for historical context
-- **Generated content**: `docs/` contains auto-generated documentation
+- **Archive directory**: Legacy components moved to `archive/` (October 2025)
 - **Cache directories**: `__marimo__/`, `.claude/` contain application cache
 
 ---
